@@ -566,7 +566,7 @@ class Project:
         return (directive(options) + text) if options else text
 
 
-# ``% jianpu-studio: print=sc sloppy-bars`` — read by worker.py; harmless to upstream (a comment).
+# ``% jianpu-studio: print=sc sloppy-bars fill-last`` — read by worker.py; harmless to upstream (a comment).
 DIRECTIVE = "% jianpu-studio:"
 
 
@@ -576,6 +576,9 @@ def render_options(score: Score) -> dict:
         options["print"] = "sc"
     if score.needs_sloppy_final_bar():
         options["sloppy-bars"] = True
+    from .engraving import last_line_fills
+    if last_line_fills(score):
+        options["fill-last"] = True
     return options
 
 

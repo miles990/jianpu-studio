@@ -7,6 +7,7 @@ from pathlib import Path
 
 from . import symbols
 from .engine import validate_source
+from .engraving import print_staff_size
 from .i18n import LANGUAGES, N_, TRADITIONAL, catalog
 from .model import DIRECTIVE, atomic_write
 from .musicxml import read_xml
@@ -75,6 +76,8 @@ def read_options(source: str) -> dict:
     if options.get("draft"):
         # a draft print, with the interface language its 「草稿」 mark is written in
         out["draft"] = options["draft"] if options["draft"] in LANGUAGES else TRADITIONAL
+    if options.get("fill-last") is True:
+        out["fill"] = True      # the last line holds enough music to be set to the full width
     return out
 
 
@@ -229,6 +232,18 @@ def midi_rewrite(ly: str) -> str:
 # * Ornaments (tr, mordents, turns) are set at the size of the other signs above a number
 #   (the full-size tr was wider than its number and reached the bar line before its note);
 #   octave dots, bowings and fermatas keep their size.
+#
+# How the page is filled (checked by tests/test_print_size.py):
+# * The numbers are engraved at ``engraving.print_staff_size`` (a third larger than LilyPond's
+#   size of the same name), set closer than note heads with stems need (spacing-increment 1.0)
+#   and the systems nearer to each other, so a page holds lines of large numbers.
+# * The last line is set to the full width only when the score says it holds enough music
+#   (``fill-last``, see ``finish_output``).
+# * Above a number, from the number up: octave dot, fingering (clear of both: a 「一」 on the
+#   number reads as an overline), then the slur or tie, then bowings and the other signs.
+#   A fingering is part of what a slur covers (avoid-slur inside): LilyPond's default made the
+#   dot stand on a fingering whose place depended on the slur -- a cyclic dependency.
+# * Slurs and ties are raised to clear the dots and fingerings they cover (``js-clear``).
 ENGRAVING = r"""
 #(define (js-jump-text context return-count marks)
    (let* ((start (car marks)) (end (cadr marks)) (next (caddr marks))
@@ -245,6 +260,107 @@ ENGRAVING = r"""
              (set-cdr! entry (acons 'font-size -2 (cdr entry))))))
      (list name (symbol->string name))))
   '(trill prall mordent prallprall prallmordent upprall downprall turn reverseturn))
+#(for-each
+  (lambda (name)
+    (for-each
+     (lambda (key)
+       (let ((entry (assoc key default-script-alist)))
+         (if entry (set-cdr! entry (acons 'avoid-slur 'outside (cdr entry))))))
+     (list name (symbol->string name))))
+  '(downbow upbow))
+#(define (js-staff-of grob)
+   (let loop ((g grob))
+     (cond ((not (ly:grob? g)) #f)
+           ((grob::has-interface g 'hara-kiri-group-spanner-interface) g)
+           (else (loop (ly:grob-parent g Y))))))
+#(define (js-marks-under grob fingerings)
+   "The octave dots (and, with FINGERINGS, the fingerings) of GROB's staff, as a list of
+(left right top): X relative to the system, Y to the staff. (A height relative to the system
+needs the staves stacked, which needs this very curve: a cyclic dependency.)"
+   (let* ((system (ly:grob-system grob))
+          (staff (js-staff-of grob))
+          (all (and system (ly:grob-object system 'all-elements)))
+          (out '()))
+     (if (and staff (ly:grob-array? all))
+         (for-each
+          (lambda (g)
+            (if (and (or (grob::has-interface g 'script-interface)
+                         (and fingerings (grob::has-interface g 'finger-interface)))
+                     (eq? (ly:grob-property g 'avoid-slur) 'inside)
+                     (eqv? (ly:grob-property g 'direction) UP)
+                     (eq? (js-staff-of g) staff))
+                (let ((x (ly:grob-extent g system X)) (y (ly:grob-extent g staff Y)))
+                  (if (and (interval-sane? x) (interval-sane? y))
+                      (set! out (cons (list (car x) (cdr x) (cdr y)) out))))))
+          (ly:grob-array->list all)))
+     out))
+#(define js-curve-clearance 0.6)
+#(define (js-bezier points t axis)
+   (let ((get (if (= axis X) car cdr)) (u (- 1 t)))
+     (+ (* u u u (get (list-ref points 0))) (* 3 u u t (get (list-ref points 1)))
+        (* 3 u t t (get (list-ref points 2))) (* t t t (get (list-ref points 3))))))
+#(define (js-t-at points x)
+   (let loop ((low 0.0) (high 1.0) (n 0))
+     (let ((mid (/ (+ low high) 2)))
+       (if (= n 20)
+           mid
+           (if (< (js-bezier points mid X) x) (loop mid high (1+ n)) (loop low mid (1+ n)))))))
+#(define (js-raised points left middle right)
+   (map (lambda (p d) (cons (car p) (+ (cdr p) d))) points
+        (list left (+ left middle) (+ right middle) right)))
+#(define (js-clear grob points tie)
+   "POINTS (the control points of a slur or tie above the numbers) raised to clear the octave
+dots and fingerings: each end over what stands on its note, then the middle over the rest.
+LilyPond only penalises a slur for touching them and ends it on the number, i.e. in the dot;
+upstream sets every tie at one fixed height, through the dots of high notes. A TIE moves as
+a whole and looks at the dots only (a fingering already stands above its tie)."
+   (let ((system (ly:grob-system grob))
+         (staff (js-staff-of grob)))
+     (if (not (and system staff (pair? points) (eqv? (ly:grob-property grob 'direction) UP)))
+         points
+         (let* ((dx (ly:grob-relative-coordinate grob system X))
+                (dy (ly:grob-relative-coordinate grob staff Y))
+                (marks (map (lambda (m)
+                              (list (- (car m) dx) (- (cadr m) dx) (+ (- (caddr m) dy) js-curve-clearance)))
+                            (js-marks-under grob (not tie))))
+                (end-lift (lambda (p)
+                            (apply max 0 (map (lambda (m)
+                                                (if (and (< (- (car m) 0.4) (car p)) (> (+ (cadr m) 0.4) (car p)))
+                                                    (- (caddr m) (cdr p))
+                                                    0))
+                                              marks))))
+                (left-end (end-lift (car points)))
+                (right-end (end-lift (cadddr points)))
+                (left (if tie (max left-end right-end) left-end))
+                (right (if tie left right-end))
+                (ends (js-raised points left 0 right))
+                (x0 (car (car points)))
+                (x1 (car (cadddr points)))
+                (middle (apply max 0
+                               (map (lambda (m)
+                                      (let ((x (/ (+ (car m) (cadr m)) 2)))
+                                        (if (and (> x (+ x0 0.6)) (< x (- x1 0.6)))
+                                            (let* ((t (js-t-at ends x))
+                                                   (need (- (caddr m) (js-bezier ends t Y))))
+                                              (if (> need 0) (min 3 (/ need (* 3 t (- 1 t)))) 0))
+                                            0)))
+                                    marks))))
+           (js-raised ends 0 middle 0)))))
+#(define js-script-before
+   ;; LilyPond 2.24 prepares a Script here; 2.26 has no such step.
+   (and (defined? 'ly:script-interface::before-line-breaking)
+        (eval 'ly:script-interface::before-line-breaking (current-module))))
+#(define (js-dot-on-number grob)
+   "An octave dot belongs to its number: LilyPond would stand it on a tie leaving the note."
+   (if js-script-before (js-script-before grob))
+   (let ((support (ly:grob-object grob 'side-support-elements)))
+     (if (and (eq? (ly:grob-property grob 'avoid-slur) 'inside) (ly:grob-array? support))
+         (ly:grob-set-object! grob 'side-support-elements
+                              (ly:grob-list->grob-array
+                               (filter (lambda (g) (not (grob::has-interface g 'tie-interface)))
+                                       (ly:grob-array->list support)))))))
+#(define (js-slur-points grob) (js-clear grob (ly:slur::calc-control-points grob) #f))
+#(define (js-tie-points grob) (js-clear grob (ly:tie::calc-control-points grob) #t))
 #(define (js-coda-mark number context)
    (make-line-markup (list (make-italic-markup "To Coda") (make-coda-markup))))
 #(define (js-wrap-lines layout props text width)
@@ -263,7 +379,7 @@ characters when none does (a title of Han characters or one long word)."
                    (loop (trim (substring rest cut)) (cons (trim (substring rest 0 cut)) lines)))))))))
 #(define-markup-command (js-wrapped layout props align share text) (number? number? string?)
    "TEXT within SHARE of the page's line width, wrapped onto more lines; text that would need
-more than three lines is set smaller (down to half size) to keep the title block compact.
+more than three lines is set smaller (down to about a third) to keep the title block compact.
 ALIGN is the lines' alignment (-1 left, 0 centre, 1 right)."
    (let* ((width (* share (ly:output-def-lookup layout 'line-width)))
           (column (cond ((= align 0) make-center-column-markup) ((> align 0) make-right-column-markup)
@@ -271,7 +387,7 @@ ALIGN is the lines' alignment (-1 left, 0 centre, 1 right)."
      (let try ((shrink 0))
        (let* ((sized (prepend-alist-chain 'font-size (- (chain-assoc-get 'font-size props 0) shrink) props))
               (lines (js-wrap-lines layout sized text width)))
-         (if (and (> (length lines) 3) (< shrink 6))
+         (if (and (> (length lines) 3) (< shrink 9))
              (try (+ shrink 1.5))
              (interpret-markup layout sized (column lines)))))))
 \layout {
@@ -288,6 +404,7 @@ ALIGN is the lines' alignment (-1 left, 0 centre, 1 right)."
     \override CodaMark.padding = #1.2
     \override SectionLabel.font-size = #0
     \override SectionLabel.padding = #2
+    \override SpacingSpanner.spacing-increment = #1.0
   }
   \context { \RhythmicStaff
     \omit TimeSignature
@@ -295,13 +412,20 @@ ALIGN is the lines' alignment (-1 left, 0 centre, 1 right)."
   \context { \Voice
     \override DynamicText.extra-spacing-width = #'(-0.4 . 0.6)
     \override DynamicLineSpanner.padding = #1.2
-    \override Fingering.script-priority = #-100
+    \override Fingering.script-priority = #-50
+    \override Fingering.padding = #1.0
+    \override Fingering.avoid-slur = #'inside
+    \override Slur.control-points = #js-slur-points
+    \override Tie.control-points = #js-tie-points
+    \override Script.before-line-breaking = #js-dot-on-number
     \override Script.padding = #0.8
+    \override Script.slur-padding = #0.5
   }
 }
 \paper {
   ragged-last = ##t
-  system-system-spacing.basic-distance = #15
+  system-system-spacing.basic-distance = #10
+  system-system-spacing.minimum-distance = #7
   system-system-spacing.padding = #3
   markup-system-spacing.padding = #2
 }
@@ -347,8 +471,9 @@ def draft_mark(ly: str, language: str = TRADITIONAL) -> str:
     return ly + "\\paper { oddFooterMarkup = " + foot + " evenFooterMarkup = " + foot + " }\n"
 
 
-def finish_output(ly: str, variant: str = "tc", parts: int = 1, draft: str = "") -> str:
-    """tech.md §3.2 a–d, after ``adapt_output``; ``draft`` is the language of a draft's mark."""
+def finish_output(ly: str, variant: str = "tc", parts: int = 1, draft: str = "", fill: bool = False) -> str:
+    """tech.md §3.2 a–d, after ``adapt_output``; ``draft`` is the language of a draft's mark;
+    ``fill`` sets the last line to the full width (the score says when it holds enough)."""
     ly = insert_prelude(ly, variant, parts)
     index = ly.index("\\score {")
     ly = ly[:index] + ENGRAVING + ly[index:]
@@ -357,6 +482,8 @@ def finish_output(ly: str, variant: str = "tc", parts: int = 1, draft: str = "")
         # Upstream sets the line's bar number low at the left edge, where a multi-part score
         # has its brace: set it above the brace instead.
         ly = ly.replace(_BAR_NUMBER_LOW, "\\override Score.BarNumber.Y-offset = 3.2")
+    if fill:
+        ly += "\\paper { ragged-last = ##f }\n"
     return draft_mark(ly, draft) if draft else ly
 
 
@@ -417,7 +544,7 @@ def run(args: list[str]) -> int:
             staff_size = int(extra[2]) if len(extra) > 2 else 20
             if paper_size not in ("a4", "letter") or not 16 <= staff_size <= 30:
                 raise ValueError("Unsupported page or staff size")
-            jianpu_ly.staff_size = jianpu_ly.lyric_size = staff_size
+            jianpu_ly.staff_size = jianpu_ly.lyric_size = print_staff_size(staff_size)
             options = read_options(data)
             # Upstream reads this variable while converting: a pickup with a full last bar (§3.2e).
             previous = os.environ.pop("j2ly_sloppy_bars", None)
@@ -430,7 +557,7 @@ def run(args: list[str]) -> int:
                 if previous is not None:
                     os.environ["j2ly_sloppy_bars"] = previous
             result = finish_output(result, options.get("variant", "tc"), part_count(data),
-                                   options.get("draft", ""))
+                                   options.get("draft", ""), options.get("fill", False))
         elif operation == "import":
             result = jianpu_ly.xml2jianpu(read_xml(Path(source)))
         else:

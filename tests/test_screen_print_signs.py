@@ -231,7 +231,7 @@ LABELS = "\\layout { \\context { \\Score\n" + "".join(
     f"  \\override {grob}.output-attributes = #'((class . \"{grob}\"))\n" for grob in GROBS) + "} }\n"
 # The systems are set far apart, so that a sign between two systems is unmistakably nearer to
 # the one it belongs to (this moves whole systems; it does not move a sign within its system).
-APART = "\n\\paper { system-system-spacing = #'((basic-distance . 36) (minimum-distance . 36) (padding . 14)) }\n"
+APART = "\n\\paper { system-system-spacing = #'((basic-distance . 24) (minimum-distance . 24) (padding . 9)) }\n"
 
 
 def glyph_sequence(score, part):
@@ -549,8 +549,11 @@ def repeat_end_bars_printed(printed):
     thick = [b for b in printed.barlines if b.width > 0.4]
     dots = [i for i in printed.items if i.cls == "BarLine" and i.kind == "path"]
     bars = range(len(printed.score.part_bars(0)))
+    def on_line(dot, line):               # the dots of this very bar line (lines of equal width end at one x)
+        return 0 < line.x - dot.x < 1.5 and line.y - 0.5 <= dot.y <= line.y + line.height + 0.5
     return {bar for bar in bars for line in thick
-            if abs(line.x - printed.bar_end_x(bar)) < 1.0 and any(0 < line.x - d.x < 1.5 for d in dots)}
+            if abs(line.x - printed.bar_end_x(bar)) < 1.0 and printed._on_row(line, printed.heads[0, printed.score.part_bars(0)[bar][0]])
+            and any(on_line(d, line) for d in dots)}
 
 
 def draft_lines(score):
@@ -706,8 +709,12 @@ def test_lines_are_planned_even_and_the_coda_starts_a_line():
     dense = Score(notes=[Note(1 + k % 7, duration=16) for k in range(16 * 6)], staff_size=24)
     widths, capacity = engraving.bar_widths(dense), engraving.line_capacity(dense)
     lines = planned_lines(dense)
-    assert lines == [2, 2, 2] and all(2 * width <= capacity for width in widths)
-    assert engraving.line_breaks(dense, bar_items(dense)) == {1, 3}
+    # (numbers are engraved a third larger than LilyPond's size of the same name, so a bar of
+    # sixteen sixteenths now takes more than half a line: one bar per line, where it was two)
+    assert lines == [1] * 6 and all(width <= capacity < 2 * width for width in widths)
+    assert engraving.line_breaks(dense, bar_items(dense)) == {0, 1, 2, 3, 4}
+    dense.staff_size = 18                                    # smaller numbers: two bars fit again
+    assert planned_lines(dense) == [2, 2, 2] and engraving.line_breaks(dense, bar_items(dense)) == {1, 3}
 
 
 @pytest.mark.integration

@@ -120,9 +120,13 @@ def test_fixture_exports_exact_jianpu_text_and_round_trips(name):
 
 def test_print_options_travel_with_the_notation():
     assert project("f03_pickup_full_last").notation().startswith("% jianpu-studio: sloppy-bars\n")
-    assert project("f12_folk_sc").notation().startswith("% jianpu-studio: print=sc\n")
-    assert project("f01_dynamics").notation().startswith("title=")
-    assert worker.read_options(project("f12_folk_sc").notation()) == {"variant": "sc", "sloppy": False}
+    # fill-last: this fixture's last line holds enough music to be set to the full width
+    assert project("f12_folk_sc").notation().startswith("% jianpu-studio: print=sc fill-last\n")
+    assert project("f01_dynamics").notation().startswith("% jianpu-studio: fill-last\ntitle=")
+    one_bar = Project(Score(notes=[Note(1), Note(2), Note(3), Note(4)]))
+    assert one_bar.notation().startswith("title=")           # no option at all: no comment line
+    assert worker.read_options(project("f12_folk_sc").notation()) == {"variant": "sc", "sloppy": False, "fill": True}
+    assert worker.read_options("% jianpu-studio: print=sc\n1 2 3 4\n") == {"variant": "sc", "sloppy": False}
     assert worker.part_count(project("f10_duet").notation()) == 2
 
 

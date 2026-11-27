@@ -253,9 +253,11 @@ def end_barline(items, bar: int, last: bool) -> str:
 # ---------------------------------------------------------------- line breaks of the print
 # Natural widths in staff spaces, as LilyPond spaces the number staff (measured on real
 # output): a column of the piece's common shortest duration S (never longer than a dotted
-# eighth) takes 2.42, and every doubling of the duration adds 1.2. They only decide where
-# the lines break; LilyPond still spaces every line itself.
-_SHORTEST_SPACE, _SPACE_INCREMENT = 2.42, 1.2
+# eighth) takes 2.22, and every doubling of the duration adds 1.0 (the worker sets
+# SpacingSpanner.spacing-increment to 1.0: LilyPond's 1.2 leaves room for note heads with
+# stems and flags, which numbers do not have). They only decide where the lines break;
+# LilyPond still spaces every line itself.
+_SHORTEST_SPACE, _SPACE_INCREMENT = 2.22, 1.0
 _BASE_SHORTEST = 36                       # ticks of a dotted eighth (LilyPond's base-shortest-duration)
 _BAR_OVERHEAD, _REPEAT_OVERHEAD = 1.07, 2.0
 _PAPER_MM = {"a4": 210.0, "letter": 215.9}
@@ -306,10 +308,23 @@ def _raw_bar_items(score):
     return bar_items(score)
 
 
+# 「譜字大小」 n is engraved at LilyPond staff size n × PRINT_SCALE. LilyPond's sizes are made
+# for five-line staves: at its size 20 a jianpu number is 3 mm tall and at 24 3.6 mm, smaller
+# than a printed erhu part. Scaled, the numbers are about 3.9 mm at 20, 4.7 mm at 24 (a new
+# score) and 5.8 mm at 30, and everything else (dots, underlines, signs, text) grows with them.
+# The canvas keeps its own scale (staff_size / 20).
+PRINT_SCALE = 4 / 3
+
+
+def print_staff_size(staff_size: int) -> float:
+    """LilyPond's global staff size (points) for the score setting 「譜字大小」."""
+    return round(staff_size * PRINT_SCALE, 2)
+
+
 def line_capacity(score) -> float:
     """Staff spaces of music one printed line holds (LilyPond's default 10 mm margins, the
     lead-in before the first number, and the part names of a multi-part score)."""
-    space_mm = score.staff_size / 4 * 25.4 / 72
+    space_mm = print_staff_size(score.staff_size) / 4 * 25.4 / 72
     names = 9.0 if len(score.parts) > 1 and any(p.name for p in score.parts) else 0.0
     return 0.96 * ((_PAPER_MM.get(score.paper_size, 210.0) - 20.0) / space_mm - 4.5 - names)
 
@@ -351,6 +366,18 @@ def line_breaks(score, items, plan: bool = True) -> set[int]:
         else:
             out.update(range(first, last - 1))          # one bar per line
     return out
+
+
+def last_line_fills(score) -> bool:
+    """True when the last printed line holds at least half a line of music: it is then set to
+    the full width like the others (a shorter one keeps its natural width -- two bars pulled
+    across the page read worse than a short line)."""
+    from .export import effective_bar_items
+    items = without_redundant(effective_bar_items(score))
+    breaks = line_breaks(score, items)
+    widths = bar_widths(score)
+    first = max(breaks) + 1 if breaks else 0
+    return sum(widths[first:]) >= 0.5 * line_capacity(score)
 
 
 def _even_cuts(widths, first: int, last: int, lines: int) -> list[int]:

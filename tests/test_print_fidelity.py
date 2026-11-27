@@ -200,7 +200,11 @@ TWO_PART_FIXTURES = {
     "two_parts_graces": [[n("4", grace_before="#4"), *bar("4", "#4", "1")],
                          [*bar("#4", "1"), n("4", grace_after="b7"), n("7")]],
 }
-SIGNS = {"M0 112c0 13 8 25 20 30l3": "#", "M-8 375c9 5 18 7 28 7s19": "n", "M34 33l-1 -58v-10c0 -21 ": "b"}
+# Outlines of the accidental glyphs. The music font has one cut per size range, so the outline
+# depends on the engraved size: the first three are those of LilyPond's size 20, the others
+# those of a score at the default 「譜字大小」 20 (engraved larger, engraving.PRINT_SCALE).
+SIGNS = {"M0 112c0 13 8 25 20 30l3": "#", "M-8 375c9 5 18 7 28 7s19": "n", "M34 33l-1 -58v-10c0 -21 ": "b",
+         "M0 116c0 10 6 19 16 23l4": "#", "M-7 375c8 5 17 7 26 7s17": "n", "M31 37l-2 -62v-11c0 -22 ": "b"}
 
 
 def fixture_scores():
