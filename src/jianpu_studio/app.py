@@ -272,10 +272,14 @@ class MainWindow(EditActions, QMainWindow):
         action(file_menu, tr("匯出 MIDI…"), lambda: self.export("midi"), None, "file-midi")
         action(file_menu, tr("列印預覽"), self.show_print_preview, "F5", "print")
         file_menu.addSeparator()
-        action(file_menu, tr("離開"), self.close, QKeySequence.StandardKey.Quit).setMenuRole(QAction.MenuRole.QuitRole)
+        # Ctrl+Q on every platform: Windows has no standard Quit key, and the F1 list names it.
+        action(file_menu, tr("離開"), self.close, "Ctrl+Q").setMenuRole(QAction.MenuRole.QuitRole)
         edit = self.menuBar().addMenu(tr("編輯"))
         self.undo_action = action(edit, tr("復原"), self.undo, QKeySequence.StandardKey.Undo, "undo")
         self.redo_action = action(edit, tr("重做"), self.redo, QKeySequence.StandardKey.Redo, "redo")
+        # Ctrl+Y (Windows habit) and Ctrl+Shift+Z (macOS, Linux) both redo on every platform.
+        redo_keys = [QKeySequence(QKeySequence.StandardKey.Redo), QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z")]
+        self.redo_action.setShortcuts([key for n, key in enumerate(redo_keys) if key not in redo_keys[:n]])
         edit.addSeparator()
         for text, command in ((tr("剪下"), "cut"), (tr("複製"), "copy"), (tr("貼上"), "paste"),
                               (tr("重複"), "duplicate"), (tr("刪除音符"), "delete")):

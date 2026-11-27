@@ -7,6 +7,7 @@ part. Clicking another part's note asks the window to switch parts. Layout lives
 """
 from __future__ import annotations
 
+import sys
 from bisect import bisect_right
 
 from PySide6.QtCore import (
@@ -719,6 +720,12 @@ class NoteList(LayoutMixin, PaintMixin, QAbstractItemView):
         if modifiers == Qt.KeyboardModifier.NoModifier and event.key() == Qt.Key.Key_Insert:
             self.command.emit("insert_bar_before")
             return
+        if sys.platform == "darwin" and event.key() == Qt.Key.Key_I:
+            # A Mac keyboard has no Insert key: ⌘I and ⌘⇧I stand in (i18n.platform_keys shows them).
+            control, shift = Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.ShiftModifier
+            if modifiers in (control, control | shift):
+                self.command.emit("insert_bar_before" if modifiers == control else "insert_bars")
+                return
         if modifiers == Qt.KeyboardModifier.AltModifier and event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down):
             self.command.emit("part_up" if event.key() == Qt.Key.Key_Up else "part_down")
             return

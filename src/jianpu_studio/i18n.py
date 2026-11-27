@@ -57,17 +57,26 @@ def option_name() -> str:
 
 
 def platform_keys(text: str) -> str:
-    """Show shortcut hints with this platform's modifiers (Ctrl+Z -> ⌘Z, Alt+1 -> ⌥1 on macOS)."""
-    if modifier_name() == "Ctrl" or ("Ctrl" not in text and "Alt+" not in text):
+    """Show shortcut hints with this platform's keys (Ctrl+Z -> ⌘Z, Alt+1 -> ⌥1 on macOS). A Mac
+    keyboard has no Insert key: Insert is shown as ⌘I and Ctrl+Insert as ⌘⇧I, the keys the
+    score accepts there (score_view.keyPressEvent)."""
+    if modifier_name() == "Ctrl" or ("Ctrl" not in text and "Alt+" not in text and "Insert" not in text):
         return text
+    text = re.sub(r"(?<![A-Za-z])Insert(?![A-Za-z])", MAC_INSERT, text.replace("Ctrl+Insert", MAC_INSERT_MANY))
     text = text.replace("Alt+", option_name())
     return text.replace("Ctrl+", modifier_name()).replace("Ctrl", modifier_name())
+
+
+MAC_INSERT, MAC_INSERT_MANY = "⌘I", "⌘⇧I"       # shown on macOS for Insert / Ctrl+Insert
 
 
 def _portable_keys(text: str) -> str:
     """Undo ``platform_keys`` so shown text can be matched against the catalog."""
     if "⌥" in text:
         text = text.replace("⌥", "Alt+")
+    if "⌘" not in text:
+        return text
+    text = re.sub(MAC_INSERT + r"(?![A-Za-z])", "Insert", text.replace(MAC_INSERT_MANY, "Ctrl+Insert"))
     if "⌘" not in text:
         return text
     # platform_keys turned "Ctrl+X" into "⌘X" and a bare "Ctrl" (e.g. "Ctrl＋點", fullwidth

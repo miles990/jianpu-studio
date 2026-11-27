@@ -1594,7 +1594,8 @@ class EditActions(NotationActions):
                                (tr("技法字印"), variant)):
             form.addRow(title, control)
         layout.addLayout(form)
-        note = QLabel(tr("紙張與譜字大小用於正式 PDF；每行小節數用於視覺草稿轉出的簡譜。"))
+        note = QLabel(tr("每行小節數選「自動」時，印出來各行排得一樣寬，尾聲（Coda）另起一行；"
+                         "選 1–8 時，每行固定排這麼多小節（弱起小節不算，尾聲不另起一行）。"))
         note.setWordWrap(True)
         layout.addWidget(note)
         self.dialog_buttons(dialog, layout)

@@ -163,9 +163,28 @@ def test_a_long_refusal_is_wrapped_inside_the_window_with_its_suggestion_readabl
     assert window.project == before
     text = window.toast.text.text()
     assert text.startswith("⚠") and text.rstrip("。").endswith("改用「填寫」")       # the fix is the last clause
-    assert toast_shows_all_of_its_text(window)
-    if size[0] == 960:
-        assert window.toast.text.height() > 1.5 * window.toast.text.fontMetrics().height()    # really wrapped
+    assert toast_shows_all_of_its_text(window)          # on one line or several, whatever the font needs
+
+
+@pytest.mark.parametrize("size", [(960, 600), (1280, 800)])
+def test_a_notice_wider_than_the_canvas_wraps_and_stays_whole(window, size):
+    """Font-independent: the text is made at least three canvas widths long in the toast's own
+    font, so it must wrap whatever the platform's fonts are."""
+    window.resize(*size)
+    window.reset(demo_project())
+    QApplication.processEvents()
+    label = window.toast.text
+    metrics = label.fontMetrics()
+    sentence = "放不下要插入的一拍；請先新增小節，或改用填寫。"
+    text = "⚠ " + sentence
+    while metrics.horizontalAdvance(text) < 3 * window.notes.width():
+        text += sentence
+    window.toast.show_text(text)
+    QApplication.processEvents()
+    assert label.text() == text and toast_shows_all_of_its_text(window)
+    assert metrics.horizontalAdvance(text) > label.width()                 # wider than one line ...
+    assert label.height() >= 3 * metrics.lineSpacing()                     # ... so it took three or more
+    assert window.toast.width() <= window.notes.width()
 
 
 def test_a_short_notice_with_undo_stays_one_line(window):
@@ -454,3 +473,96 @@ def test_a_short_window_shows_four_rows_of_cells_and_a_readable_reason(window):
     window.resize(1280, 800)
     QApplication.processEvents()
     assert not detail.short and detail.usage.isVisible() and not detail.usage_line.isVisible()
+
+
+# ---------------------------------------------------------------- follow-up: keys, after-grace, layout note
+def test_every_action_and_window_shortcut_is_in_the_f1_list(window):
+    """Fails when a QAction or QShortcut key sequence of the window is missing from the list."""
+    from PySide6.QtGui import QAction, QKeySequence, QShortcut
+
+    from jianpu_studio.shortcuts import listed_keys
+    portable = QKeySequence.SequenceFormat.PortableText
+    used = {}
+    for action in window.findChildren(QAction):
+        for sequence in action.shortcuts():
+            if not sequence.isEmpty():
+                used[sequence.toString(portable)] = action.text()
+    for shortcut in window.findChildren(QShortcut):
+        used[shortcut.key().toString(portable)] = "QShortcut"
+    assert {"F1", "F4", "F5", "F6", "Shift+F6", "Ctrl+E", "Ctrl+Y", "Ctrl+Shift+Z"} <= set(used)
+    listed = listed_keys()
+    assert sorted(key for key in used if key not in listed) == [], used
+    # keys the score handles itself (not actions): named too
+    assert {"Alt+←", "Alt+→", "Delete", "Backspace", "Insert", "Ctrl+Insert", "Ctrl+D", "Ctrl+B"} <= listed
+
+
+def test_redo_answers_to_both_spellings(window, qtbot):
+    window.reset(Project(Score(notes=[Note(1), Note(2), Note(3), Note(4)])))
+    mode(window, "edit")
+    for keys in ("Ctrl+Y", "Ctrl+Shift+Z"):
+        window.notes.select_rows([0], 0)
+        window.input_pitch(5)
+        window.undo()
+        assert window.project.score.notes[0].degree == 1
+        from PySide6.QtGui import QKeySequence
+        assert QKeySequence(keys) in window.redo_action.shortcuts()
+        window.redo_action.trigger()
+        assert window.project.score.notes[0].degree == 5
+        window.undo()
+
+
+def test_a_note_with_an_after_grace_takes_only_a_breath_mark_and_every_message_says_so(window):
+    from jianpu_studio import notation_edit
+    score = Score(notes=[Note(1), Note(2, grace_after="3"), Note(5), Note(6)])
+    window.reset(Project(score))
+    mode(window, "edit")
+    window.notes.select_rows([1], 1)
+    reasons = set()
+    for sid in ("slide.up", "slide.down", "slide.back_up", "finger.1", "erhu.vibrato", "art.fermata"):
+        state = window.symbol_state(sid)
+        assert not state.available, sid
+        problem = notation_edit.symbol_problem(window.project.score, 0, [1], sid)
+        assert problem == state.reason, sid                    # the two layers agree, word for word
+        reasons.add(state.reason)
+    assert len(reasons) == 1 and "換氣" in next(iter(reasons)) and "滑音" not in next(iter(reasons))
+    assert window.symbol_state("breath.comma").available
+    assert notation_edit.symbol_problem(window.project.score, 0, [1], "breath.comma") is None
+    window.notes.select_rows([1, 2], 1)                        # a line ending or starting on that note
+    assert notation_edit.symbol_problem(window.project.score, 0, [1, 2], "line.slur") in reasons
+
+
+@pytest.mark.parametrize("platform, insert, many", [("darwin", "⌘I", "⌘⇧I"), ("win32", "Insert", "Ctrl+Insert"),
+                                                    ("linux", "Insert", "Ctrl+Insert")])
+def test_the_bar_keys_shown_are_keys_the_platform_has(window, qtbot, monkeypatch, platform, insert, many):
+    from jianpu_studio import i18n, score_view
+    monkeypatch.setattr(i18n.sys, "platform", platform)
+    monkeypatch.setattr(score_view.sys, "platform", platform)
+    window.reset(demo_project())
+    window.notes.select_bars([2])
+    QApplication.processEvents()
+    hint = window.context_hint("edit", [])
+    assert hint.startswith(insert + " 前插") and ("Insert" in hint) == (platform != "darwin")
+    assert i18n.tr("新增多個小節…　Ctrl+Insert").endswith(many)
+    assert i18n._portable_keys(i18n.tr("Insert 前插 · Ctrl+D 重複 · Ctrl+Delete 刪除小節 · / 加記號")) == \
+        "Insert 前插 · Ctrl+D 重複 · Ctrl+Delete 刪除小節 · / 加記號"
+    # the key shown really inserts a bar before the selected one
+    bars = len(window.project.score.part_bars(0))
+    window.notes.setFocus()
+    if platform == "darwin":
+        qtbot.keyClick(window.notes, Qt.Key.Key_I, Qt.KeyboardModifier.ControlModifier)
+    else:
+        qtbot.keyClick(window.notes, Qt.Key.Key_Insert)
+    assert len(window.project.score.part_bars(0)) == bars + 1
+    if platform != "darwin":                                   # ⌘I is only a Mac key
+        window.notes.select_bars([2])
+        qtbot.keyClick(window.notes, Qt.Key.Key_I, Qt.KeyboardModifier.ControlModifier)
+        assert len(window.project.score.part_bars(0)) == bars + 1
+
+
+def test_the_layout_dialog_says_what_bars_per_line_does(window, monkeypatch):
+    from PySide6.QtWidgets import QDialog, QLabel
+    texts = []
+    monkeypatch.setattr(QDialog, "exec", lambda self: texts.extend(w.text() for w in self.findChildren(QLabel)) or 0)
+    window.layout_settings()
+    note = next(text for text in texts if "每行小節數" in text and len(text) > 20)
+    assert "自動" in note and "Coda" in note and "固定" in note and "視覺草稿" not in note

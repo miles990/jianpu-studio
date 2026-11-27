@@ -20,6 +20,14 @@ def _rows(score: Score, part: int, rows) -> list[int]:
     return sorted({r for r in rows if 0 <= r < len(notes)})
 
 
+def after_grace_reason() -> str:
+    """Why a note with an after-grace takes no other mark or line end. jianpu-ly writes the
+    after-grace block right after the note, so whatever is printed at the note's right (下滑音,
+    a line's end) lands on the grace note; only a breath mark, written after the block, is
+    safe. (Checked with LilyPond 2.26: 下滑音 is printed over the grace note.)"""
+    return tr("有後倚音的音只能再加換氣記號；請先移除後倚音。")
+
+
 def symbol_problem(score: Score, part: int, rows, symbol_id: str) -> str | None:
     """Why ``symbol_id`` cannot be applied to the selection (a sentence), or None if it can."""
     symbol = symbols.SYMBOLS.get(symbol_id)
@@ -43,8 +51,8 @@ def symbol_problem(score: Score, part: int, rows, symbol_id: str) -> str | None:
             note = notes[row]
             if note.degree == 0 and not symbol.on_rest:
                 return tr("休止符不能加「{name}」。").format(name=symbol.display_name)
-            if note.grace_after and symbol.slot not in ("breath", "slide"):
-                return tr("有後倚音的音符只能再加換氣或滑音記號。")
+            if note.grace_after and symbol.slot != "breath" and note.degree:
+                return after_grace_reason()
         return None
     if storage == "spans":
         if rows != list(range(rows[0], rows[-1] + 1)) or len(rows) < 2:
@@ -55,7 +63,7 @@ def symbol_problem(score: Score, part: int, rows, symbol_id: str) -> str | None:
             if notes[row].degree == 0 and not symbol.on_rest:
                 return tr("休止符不能加「{name}」。").format(name=symbol.display_name)
             if notes[row].grace_after:
-                return tr("有後倚音的音符只能再加換氣或滑音記號。")
+                return after_grace_reason()
         return None
     return None   # bar items: placed at the selected bars' boundary in part 0
 
@@ -675,7 +683,7 @@ def symbol_state(score: Score, target: Target, symbol_id: str, *, check: bool = 
             return SymbolState(False, tr("休止符不能加「{name}」。").format(name=symbol.display_name))
         for r in target.rows:
             if notes[r].grace_after and symbol.slot != "breath" and notes[r].degree:
-                return SymbolState(False, tr("有後倚音的音只能再加換氣記號；請先移除後倚音。"))
+                return SymbolState(False, after_grace_reason())
     if check and symbol.storage not in ("tuplet", "composite"):
         trial = score.copy()
         try:
